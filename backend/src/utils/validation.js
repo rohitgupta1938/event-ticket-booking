@@ -1,9 +1,35 @@
+import { createHttpError } from './httpError.js';
+
 const ISO_8601_WITH_TZ_REGEX =
   /^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d{1,3})?)?(Z|[+-]\d{2}:\d{2}))$/;
 const ISO_8601_DATE_ONLY_REGEX = /^(\d{4})-(\d{2})-(\d{2})$/;
 
 export function isNonEmptyString(value) {
   return typeof value === 'string' && value.trim().length > 0;
+}
+
+export function parsePositiveWholeNumber(payload, fieldName) {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+    throw createHttpError(`Request body must contain ${fieldName}`, 400);
+  }
+
+  const value = payload[fieldName];
+  if (value === undefined || value === null) {
+    throw createHttpError(`${fieldName} field is required`, 400);
+  }
+
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    throw createHttpError(`${fieldName} must be a valid number`, 400);
+  }
+
+  if (!Number.isInteger(value) || value < 1) {
+    throw createHttpError(
+      `${fieldName} must be a whole number greater than or equal to 1`,
+      400
+    );
+  }
+
+  return value;
 }
 
 export function escapeRegex(value) {

@@ -1,4 +1,5 @@
 import {
+  addEventSeats,
   createEvent,
   deleteEvent,
   listUpcomingEvents,
@@ -68,6 +69,20 @@ export async function remove(req, res, next) {
       status: 'success',
       message: 'Event deleted successfully',
       deletedEventId,
+    });
+  } catch (error) {
+    next(error);
+  }
+}
+
+export async function addSeats(req, res, next) {
+  try {
+    const event = await addEventSeats(req.params.id, req.body);
+
+    res.status(200).json({
+      status: 'success',
+      message: 'Seats added successfully',
+      event,
     });
   } catch (error) {
     next(error);

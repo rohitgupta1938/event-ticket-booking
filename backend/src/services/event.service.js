@@ -5,6 +5,7 @@ import {
   escapeRegex,
   isNonEmptyString,
   parseIso8601Date,
+  parsePositiveWholeNumber,
 } from '../utils/validation.js';
 
 const DEFAULT_PAGE = 1;
@@ -468,4 +469,24 @@ export function searchEvents(query = {}) {
   applyPriceRangeFilter(filter, query);
 
   return paginateUpcomingQuery(filter, query);
+}
+
+export async function addEventSeats(eventId, payload = {}) {
+  if (!mongoose.isValidObjectId(eventId)) {
+    throw createHttpError('Invalid event ID', 400);
+  }
+
+  const seats = parsePositiveWholeNumber(payload, 'seats');
+
+  const updatedEvent = await Event.findOneAndUpdate(
+    { _id: eventId },
+    { $inc: { totalSeats: seats, availableSeats: seats } },
+    { new: true }
+  );
+
+  if (!updatedEvent) {
+    throw createHttpError('Event not found', 404);
+  }
+
+  return updatedEvent.toJSON();
 }
