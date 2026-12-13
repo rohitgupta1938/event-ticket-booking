@@ -1,7 +1,11 @@
 import mongoose from 'mongoose';
 import Event, { EVENT_CATEGORIES } from '../models/Event.js';
 import { createHttpError } from '../utils/httpError.js';
-import { isNonEmptyString } from '../utils/validation.js';
+import {
+  escapeRegex,
+  isNonEmptyString,
+  parseIso8601Date,
+} from '../utils/validation.js';
 
 const DEFAULT_PAGE = 1;
 const DEFAULT_LIMIT = 10;
@@ -190,7 +194,20 @@ export async function createEvent(payload = {}) {
   return event.toJSON();
 }
 
-export async function listUpcomingEvents(query = {}) {
+const UPCOMING_SORT = { dateTime: 1, _id: 1 };
+
+function buildUpcomingFilter() {
+  return { dateTime: { $gt: new Date() } };
+}
+
+function buildCaseInsensitivePattern(value) {
+  return {
+    $regex: escapeRegex(value.trim()),
+    $options: 'i',
+  };
+}
+
+async function paginateUpcomingQuery(filter, query = {}) {
   const page = parsePositiveInteger(query.page, DEFAULT_PAGE, 'page');
   const requestedLimit = parsePositiveInteger(
     query.limit,
@@ -200,17 +217,15 @@ export async function listUpcomingEvents(query = {}) {
   const limit = Math.min(requestedLimit, MAX_LIMIT);
   const skip = (page - 1) * limit;
 
-  const filter = { dateTime: { $gt: new Date() } };
-
   const [events, total] = await Promise.all([
-    Event.find(filter).sort({ dateTime: 1, _id: 1 }).skip(skip).limit(limit),
+    Event.find(filter).sort(UPCOMING_SORT).skip(skip).limit(limit).lean(),
     Event.countDocuments(filter),
   ]);
 
   const totalPages = total === 0 ? 0 : Math.ceil(total / limit);
 
   return {
-    events: events.map((event) => event.toJSON()),
+    events,
     total,
     pagination: {
       total,
@@ -221,6 +236,10 @@ export async function listUpcomingEvents(query = {}) {
       hasPrevPage: page > 1 && total > 0,
     },
   };
+}
+
+export function listUpcomingEvents(query = {}) {
+  return paginateUpcomingQuery(buildUpcomingFilter(), query);
 }
 
 async function findEventByIdOrThrow(eventId) {
@@ -314,4 +333,139 @@ export async function deleteEvent(eventId) {
   return {
     deletedEventId: event._id.toString(),
   };
+}
+
+function parseQueryDateOrThrow(rawValue, fieldName, endOfDay) {
+  if (rawValue === undefined || rawValue === '') {
+    return null;
+  }
+
+  const parsed = parseIso8601Date(rawValue, { endOfDay });
+  if (!parsed) {
+    throw createHttpError(
+      `${fieldName} must be a valid ISO 8601 date (YYYY-MM-DD or YYYY-MM-DDTHH:mm:ssZ)`,
+      400
+    );
+  }
+
+  return parsed;
+}
+
+function applyDateRangeFilter(filter, query) {
+  const startDate = parseQueryDateOrThrow(query.startDate, 'startDate', false);
+  const endDate = parseQueryDateOrThrow(query.endDate, 'endDate', true);
+
+  if (startDate && endDate && startDate.getTime() > endDate.getTime()) {
+    throw createHttpError('startDate cannot be greater than endDate', 400);
+  }
+
+  const now = new Date();
+  if (startDate && startDate.getTime() > now.getTime()) {
+    filter.dateTime = { $gte: startDate };
+  } else {
+    filter.dateTime = { $gt: now };
+  }
+
+  if (endDate) {
+    filter.dateTime.$lte = endDate;
+  }
+}
+
+function parseNonNegativePriceOrThrow(rawValue, fieldName) {
+  if (rawValue === undefined || rawValue === '') {
+    return null;
+  }
+
+  const trimmed = String(rawValue).trim();
+  const parsed = Number(trimmed);
+  if (!trimmed || !Number.isFinite(parsed)) {
+    throw createHttpError(
+      `${fieldName} must be a valid non-negative number`,
+      400
+    );
+  }
+
+  if (parsed < 0) {
+    throw createHttpError(`${fieldName} cannot be negative`, 400);
+  }
+
+  return parsed;
+}
+
+function applyPriceRangeFilter(filter, query) {
+  const minPrice = parseNonNegativePriceOrThrow(query.minPrice, 'minPrice');
+  const maxPrice = parseNonNegativePriceOrThrow(query.maxPrice, 'maxPrice');
+
+  if (minPrice !== null && maxPrice !== null && minPrice > maxPrice) {
+    throw createHttpError('minPrice cannot be greater than maxPrice', 400);
+  }
+
+  if (minPrice !== null || maxPrice !== null) {
+    filter.ticketPrice = {};
+    if (minPrice !== null) {
+      filter.ticketPrice.$gte = minPrice;
+    }
+    if (maxPrice !== null) {
+      filter.ticketPrice.$lte = maxPrice;
+    }
+  }
+}
+
+const ALLOWED_SEARCH_PARAMS = new Set([
+  'name',
+  'venue',
+  'category',
+  'startDate',
+  'endDate',
+  'minPrice',
+  'maxPrice',
+  'page',
+  'limit',
+]);
+
+function validateSearchQueryParams(query) {
+  if (!query || typeof query !== 'object' || Array.isArray(query)) {
+    throw createHttpError('Invalid query parameters', 400);
+  }
+
+  const keys = Object.keys(query);
+  const unknown = keys.filter((key) => !ALLOWED_SEARCH_PARAMS.has(key));
+  if (unknown.length > 0) {
+    throw createHttpError(
+      `Invalid query parameter(s): ${unknown.join(', ')}`,
+      400
+    );
+  }
+
+  for (const key of keys) {
+    if (query[key] !== undefined && typeof query[key] !== 'string') {
+      throw createHttpError(
+        `Invalid value for query parameter: ${key}`,
+        400
+      );
+    }
+  }
+}
+
+export function searchEvents(query = {}) {
+  validateSearchQueryParams(query);
+
+  const filter = {};
+
+  if (isNonEmptyString(query.name)) {
+    filter.name = buildCaseInsensitivePattern(query.name);
+  }
+
+  if (isNonEmptyString(query.venue)) {
+    filter.venue = buildCaseInsensitivePattern(query.venue);
+  }
+
+  if (query.category !== undefined && query.category !== '') {
+    filter.category = validateCategory(query.category);
+  }
+
+  applyDateRangeFilter(filter, query);
+  applyPriceRangeFilter(filter, query);
+
+  return paginateUpcomingQuery(filter, query);
 }
