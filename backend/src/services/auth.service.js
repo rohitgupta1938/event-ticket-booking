@@ -6,10 +6,7 @@ import User, {
   MIN_PASSWORD_LENGTH,
 } from '../models/User.js';
 import { createHttpError } from '../utils/httpError.js';
-
-function isNonEmptyString(value) {
-  return typeof value === 'string' && value.trim().length > 0;
-}
+import { isNonEmptyString } from '../utils/validation.js';
 
 function validateRegistrationInput({ name, email, password }) {
   if (
